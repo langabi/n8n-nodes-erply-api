@@ -1,6 +1,6 @@
 {
   "name": "n8n-nodes-erply-api",
-  "version": "2.1.3",
+  "version": "2.2.0",
   "description": "A complete n8n node package for all Erply APIs and webhooks",
   "keywords": [
     "n8n-community-node-package",

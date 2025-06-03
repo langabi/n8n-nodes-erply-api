@@ -15,6 +15,7 @@ import {
 	INodeExecutionData,
 	INodeType,
 	INodeTypeDescription,
+	IDataObject,
 } from 'n8n-workflow';
 
 export class ErplyService implements INodeType {
@@ -226,7 +227,7 @@ export class ErplyService implements INodeType {
 
 			// Create base request options for bulk processing
 			const requestOptions: IHttpRequestOptions = {
-				url: `${service}${endpointPath}`,
+				url: `${service}${endpointPath}`.replace(/\/\//g, '/'),
 				method,
 				headers: {
 					'Content-Type': 'application/json',
@@ -234,9 +235,20 @@ export class ErplyService implements INodeType {
 				json: true,
 			};
 
+			// Process items in batches
+			const batchItems: INodeExecutionData[] = [];
+			for (let i = 0; i < items.length; i++) {
+				const body = this.getNodeParameter('body', i) as IDataObject;
+				if (body) {
+					batchItems.push({ json: body });
+				} else {
+					batchItems.push({ json: items[i].json });
+				}
+			}
+
 			const results = await processBulkRequest.call(
 				this as unknown as IExecuteSingleFunctions,
-				items,
+				batchItems,
 				batchSize,
 				requestOptions,
 			);
@@ -251,7 +263,7 @@ export class ErplyService implements INodeType {
 
 				// Create request options specific to this item
 				const requestOptions: IHttpRequestOptions = {
-					url: `${service}${itemEndpointPath}`,
+					url: `${service}${itemEndpointPath}`.replace(/\/\//g, '/'),
 					method: itemMethod,
 					headers: {
 						'Content-Type': 'application/json',
@@ -269,9 +281,9 @@ export class ErplyService implements INodeType {
 
 				// Add body for non-GET requests
 				if (itemMethod !== 'GET') {
-					const body = this.getNodeParameter('body', i) as string;
+					const body = this.getNodeParameter('body', i) as IDataObject;
 					if (body) {
-						requestOptions.body = JSON.parse(body);
+						requestOptions.body = body;
 					} else {
 						requestOptions.body = items[i].json;
 					}

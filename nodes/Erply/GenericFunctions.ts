@@ -233,19 +233,18 @@ export async function processBulkRequest(
 
 	// Process items in batches
 	for (let i = 0; i < items.length; i += batchSize) {
-		const batchItems = items.slice(i, i + batchSize); // Keep original items for pairing
+		const batchItems = items.slice(i, i + batchSize);
 		const batchJson = batchItems.map(item => item.json);
-
 
 		const batchRequestOptions = {
 			...requestOptions,
 			body: {
-				requests: batchJson // Assuming the API expects the JSON part in 'requests'
+				requests: batchJson
 			},
 		};
 
 		// Make the bulk request with authentication
-		let bulkResponse: any; // Use 'any' for flexibility or define a more specific type
+		let bulkResponse: any;
 		try {
 			bulkResponse = await this.helpers.httpRequestWithAuthentication.call(
 				this,
@@ -253,62 +252,53 @@ export async function processBulkRequest(
 				batchRequestOptions,
 			);
 		} catch (error) {
-			// Handle potential errors during the bulk request
-			// Maybe log the error and continue, or throw, or create error items
-			console.error(`Bulk request failed for batch starting at index ${i}:`, error);
-			// Optionally create error output items
-			// results.push(...batchItems.map(item => ({ json: { error: 'Bulk request failed' }, pairedItem: item.pairedItem })));
-			continue; // Continue to the next batch
+			throw new NodeApiError(this.getNode(), error as JsonObject, {
+				message: 'Bulk request failed',
+				description: error instanceof Error ? error.message : String(error),
+			});
 		}
 
-
 		// Handle each response in the bulk response array
-		// Adjust 'bulkResponse.results' based on the actual API response structure
-		const responsesArray = bulkResponse?.results ?? bulkResponse; // Adapt as needed
+		const responsesArray = bulkResponse?.results ?? bulkResponse;
 
 		if (Array.isArray(responsesArray) && responsesArray.length === batchItems.length) {
 			for (let j = 0; j < responsesArray.length; j++) {
 				const singleResponse = responsesArray[j];
-				const originalItem = batchItems[j]; // Get corresponding original item
+				const originalItem = batchItems[j];
 
-				// Create a mock IN8nHttpFullResponse for servicePostReceiveTransform
+				// Check if the response indicates an error
+				if (singleResponse?.status?.errorCode !== 0 && singleResponse?.status?.errorCode !== undefined) {
+					throw new NodeApiError(this.getNode(), singleResponse as JsonObject, {
+						message: 'API request failed',
+						description: singleResponse?.status?.errorMessage || 'Unknown error',
+						httpCode: singleResponse?.status?.errorCode,
+					});
+				}
+
 				const mockHttpResponse: IN8nHttpFullResponse = {
-					headers: requestOptions.headers || {}, // Or extract from singleResponse if available
+					headers: requestOptions.headers || {},
 					body: singleResponse,
-					statusCode: 200, // Or extract from singleResponse if available
+					statusCode: 200,
 				};
 
-				// Pass the original item (or just its json/pairedItem) to maintain context/pairing
-				// Pass [{ json: singleResponse, pairedItem: originalItem.pairedItem }] if you want pairing
-				// Passing just [{json: singleResponse}] is simpler if pairing isn't strictly needed here
-				const transformedResponse = await servicePostReceiveTransform.call(
-					this,
-					[{ json: singleResponse as IDataObject, pairedItem: originalItem.pairedItem }], // Pass original pairing info
-					mockHttpResponse,
-				);
-				// Ensure pairing is maintained in the final results if needed
-				// transformedResponse might need adjustment if it doesn't preserve pairedItem
-				results.push(...transformedResponse);
+				try {
+					const transformedResponse = await servicePostReceiveTransform.call(
+						this,
+						[{ json: singleResponse as IDataObject, pairedItem: originalItem.pairedItem }],
+						mockHttpResponse,
+					);
+					results.push(...transformedResponse);
+				} catch (error) {
+					throw new NodeOperationError(this.getNode(), 'Response transformation failed', {
+						description: error instanceof Error ? error.message : String(error),
+					});
+				}
 			}
 		} else {
-			// Handle cases where the response structure isn't as expected (e.g., error, wrong format)
-			console.warn(`Unexpected bulk response structure for batch starting at index ${i}:`, bulkResponse);
-			// Optionally create error items for the whole batch
-			// results.push(...batchItems.map(item => ({ json: { error: 'Unexpected bulk response format' }, pairedItem: item.pairedItem })));
-
-			// Fallback: Try processing the whole bulkResponse as one
-			 const mockHttpResponse: IN8nHttpFullResponse = {
-					headers: requestOptions.headers || {},
-					body: bulkResponse,
-					statusCode: 200 // Or determine status code differently
-			};
-			const transformedResponse = await servicePostReceiveTransform.call(
-				this,
-				// Decide how to handle input items here - maybe use the first item's pairing?
-				items.length > 0 ? [{ json: bulkResponse as IDataObject, pairedItem: items[0].pairedItem }] : [{ json: bulkResponse as IDataObject }],
-				mockHttpResponse,
-			);
-			results.push(...transformedResponse);
+			throw new NodeOperationError(this.getNode(), 'Unexpected bulk response format', {
+				description: 'Response structure did not match expected format',
+				itemIndex: i,
+			});
 		}
 	}
 
