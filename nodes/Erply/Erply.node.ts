@@ -1,5 +1,4 @@
-import { INodeType, INodeTypeDescription } from 'n8n-workflow';
-import { servicePostReceiveTransform } from './GenericFunctions';
+import { INodeType, INodeTypeDescription, IExecuteFunctions, INodeExecutionData, IHttpRequestOptions } from 'n8n-workflow';
 
 export class Erply implements INodeType {
 	description: INodeTypeDescription = {
@@ -21,9 +20,6 @@ export class Erply implements INodeType {
 		inputs: ['main'],
 		outputs: ['main'],
 		subtitle: '={{$parameter["request"]}}',
-		requestDefaults: {
-			method: 'POST',
-		},
 
 		properties: [
 			{
@@ -40,15 +36,6 @@ export class Erply implements INodeType {
 				noDataExpression: true,
 				type: 'string',
 				default: 'getServiceEndpoints',
-				routing: {
-					request: {
-						url: '=https://{{$parameter["clientCode"]}}.erply.com/api',
-						qs: {
-							request: '={{$parameter["request"]}}',
-							clientCode: '={{$parameter["clientCode"]}}',
-						},
-					},
-				},
 			},
 			{
 				displayName: 'Include Headers',
@@ -56,24 +43,12 @@ export class Erply implements INodeType {
 				type: 'boolean',
 				default: false,
 				description: 'Whether to include headers in the output',
-				routing: {
-					request: {
-						// @ts-ignore
-						returnFullResponse: '={{$parameter["includeHeaders"]}}',
-					},
-				},
 			},
 			{
 				displayName: 'JMES Path',
 				name: 'jmesPath',
 				type: 'string',
 				default: 'records',
-				routing: {
-					output: {
-						// @ts-ignore
-						postReceive: [servicePostReceiveTransform],
-					},
-				},
 			},
 			{
 				displayName: 'Parameters',
@@ -83,17 +58,10 @@ export class Erply implements INodeType {
 				typeOptions: {
 					multipleValues: true,
 				},
-				routing: {
-					request: {
-						//@ts-ignore
-						qs: '={{ $parameter.parameters.parameter ? $parameter.parameters.parameter.smartJoin("key", "value") : undefined }}',
-					},
-				},
 				options: [
 					{
 						displayName: 'Parameter',
 						name: 'parameter',
-
 						values: [
 							{
 								displayName: 'Key',
@@ -113,4 +81,97 @@ export class Erply implements INodeType {
 			},
 		],
 	};
+
+	async execute(this: IExecuteFunctions): Promise<INodeExecutionData[][]> {
+		const items = this.getInputData();
+		const returnData: INodeExecutionData[] = [];
+
+		for (let i = 0; i < items.length; i++) {
+			try {
+				// Get parameters for this item
+				const clientCode = this.getNodeParameter('clientCode', i) as string;
+				const request = this.getNodeParameter('request', i) as string;
+				const includeHeaders = this.getNodeParameter('includeHeaders', i) as boolean;
+				const parameters = this.getNodeParameter('parameters', i) as { parameter?: Array<{ key: string; value: string }> };
+
+				// Build the request options
+				const requestOptions: IHttpRequestOptions = {
+					url: `https://${clientCode}.erply.com/api`,
+					method: 'POST',
+					qs: {
+						request,
+						clientCode,
+					},
+					returnFullResponse: includeHeaders,
+				};
+
+				// Add additional parameters from the parameters collection
+				if (parameters?.parameter) {
+					for (const param of parameters.parameter) {
+						if (param.key && param.value !== undefined) {
+							requestOptions.qs![param.key] = param.value;
+						}
+					}
+				}
+
+				// Make the request
+				const response = await this.helpers.httpRequestWithAuthentication.call(
+					this,
+					'erplyApi',
+					requestOptions,
+				);
+
+				// Handle the response directly since we can't easily convert IExecuteFunctions to IExecuteSingleFunctions
+				let responseData;
+				if (includeHeaders) {
+					responseData = {
+						headers: response.headers || {},
+						body: response.body || response,
+					};
+				} else {
+					responseData = response.body || response;
+				}
+
+				// Apply JMES Path if specified
+				const jmesPath = this.getNodeParameter('jmesPath', i) as string;
+				if (jmesPath && responseData) {
+					const jmespath = require('jmespath');
+					try {
+						const extractedData = jmespath.search(responseData, jmesPath);
+						responseData = extractedData !== null ? extractedData : responseData;
+					} catch (error) {
+						// If JMES path fails, use original response
+					}
+				}
+
+				// Add the processed data to return array
+				if (Array.isArray(responseData)) {
+					// If response is an array, add each item as separate execution data
+					responseData.forEach((item: any) => {
+						returnData.push({
+							json: item,
+							pairedItem: { item: i },
+						});
+					});
+				} else {
+					// If response is a single object, add it as one execution data item
+					returnData.push({
+						json: responseData,
+						pairedItem: { item: i },
+					});
+				}
+			} catch (error) {
+				if (this.continueOnFail()) {
+					returnData.push({
+						json: { error: error.message },
+						pairedItem: { item: i },
+					});
+				} else {
+					throw error;
+				}
+			}
+		}
+
+		return [returnData];
+	}
 }
