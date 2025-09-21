@@ -23,8 +23,7 @@ export class Erply implements INodeType {
 
 		properties: [
 			{
-				// eslint-disable-next-line n8n-nodes-base/node-param-display-name-miscased
-				displayName: 'Client code',
+				displayName: 'Client Code',
 				name: 'clientCode',
 				noDataExpression: true,
 				type: 'string',
@@ -49,6 +48,25 @@ export class Erply implements INodeType {
 				name: 'jmesPath',
 				type: 'string',
 				default: 'records',
+			},
+			{
+				displayName: 'Handle Pagination Automatically',
+				name: 'enablePagination',
+				type: 'boolean',
+				default: false,
+				description: 'Whether to automatically retrieve all pages of results',
+			},
+			{
+				displayName: 'Max Pages',
+				name: 'maxPages',
+				type: 'number',
+				default: 10,
+				displayOptions: {
+					show: {
+						enablePagination: [true],
+					},
+				},
+				description: 'Maximum number of pages to retrieve (100 results per page)',
 			},
 			{
 				displayName: 'Parameters',
@@ -92,57 +110,87 @@ export class Erply implements INodeType {
 				const clientCode = this.getNodeParameter('clientCode', i) as string;
 				const request = this.getNodeParameter('request', i) as string;
 				const includeHeaders = this.getNodeParameter('includeHeaders', i) as boolean;
+				const enablePagination = this.getNodeParameter('enablePagination', i) as boolean;
+				const maxPages = enablePagination ? (this.getNodeParameter('maxPages', i) as number) : 1;
 				const parameters = this.getNodeParameter('parameters', i) as { parameter?: Array<{ key: string; value: string }> };
 
-				// Build the request options
-				const requestOptions: IHttpRequestOptions = {
-					url: `https://${clientCode}.erply.com/api`,
-					method: 'POST',
-					qs: {
-						request,
-						clientCode,
-					},
-					returnFullResponse: includeHeaders,
-				};
+				const jmesPath = this.getNodeParameter('jmesPath', i) as string;
+				let allResponseData: any[] = [];
+				let currentPage = 1;
+				let hasMorePages = true;
 
-				// Add additional parameters from the parameters collection
-				if (parameters?.parameter) {
-					for (const param of parameters.parameter) {
-						if (param.key && param.value !== undefined) {
-							requestOptions.qs![param.key] = param.value;
+				while (hasMorePages) {
+					// Build the request options
+					const requestOptions: IHttpRequestOptions = {
+						url: `https://${clientCode}.erply.com/api`,
+						method: 'POST',
+						qs: {
+							request,
+							clientCode,
+						},
+						returnFullResponse: includeHeaders,
+					};
+
+					// Always add pagination parameters (even if pagination is disabled, treat as single page)
+					if (enablePagination) {
+						requestOptions.qs!.recordsOnPage = '100';
+						requestOptions.qs!.pageNo = currentPage.toString();
+					}
+
+					// Add additional parameters from the parameters collection
+					if (parameters?.parameter) {
+						for (const param of parameters.parameter) {
+							if (param.key && param.value !== undefined) {
+								requestOptions.qs![param.key] = param.value;
+							}
 						}
 					}
-				}
 
-				// Make the request
-				const response = await this.helpers.httpRequestWithAuthentication.call(
-					this,
-					'erplyApi',
-					requestOptions,
-				);
+					// Make the request
+					const response = await this.helpers.httpRequestWithAuthentication.call(
+						this,
+						'erplyApi',
+						requestOptions,
+					);
 
-				// Handle the response directly since we can't easily convert IExecuteFunctions to IExecuteSingleFunctions
-				let responseData;
-				if (includeHeaders) {
-					responseData = {
-						headers: response.headers || {},
-						body: response.body || response,
-					};
-				} else {
-					responseData = response.body || response;
-				}
-
-				// Apply JMES Path if specified
-				const jmesPath = this.getNodeParameter('jmesPath', i) as string;
-				if (jmesPath && responseData) {
-					const jmespath = require('jmespath');
-					try {
-						const extractedData = jmespath.search(responseData, jmesPath);
-						responseData = extractedData !== null ? extractedData : responseData;
-					} catch (error) {
-						// If JMES path fails, use original response
+					// Handle the response
+					let rawResponseData;
+					if (includeHeaders) {
+						rawResponseData = {
+							headers: response.headers || {},
+							body: response.body || response,
+						};
+					} else {
+						rawResponseData = response.body || response;
 					}
+
+					// Apply JMES Path to extract the records from this page
+					let pageRecords = rawResponseData;
+					if (jmesPath && rawResponseData) {
+						const jmespath = require('jmespath');
+						try {
+							const extractedData = jmespath.search(rawResponseData, jmesPath);
+							pageRecords = extractedData !== null ? extractedData : rawResponseData;
+						} catch (error) {
+							// If JMES path fails, use original response
+						}
+					}
+
+					// Add records from this page to our collection
+					if (Array.isArray(pageRecords)) {
+						allResponseData.push(...pageRecords);
+						hasMorePages = pageRecords.length === 100 && enablePagination && currentPage < maxPages;
+					} else {
+						// If it's not an array, add it and stop
+						allResponseData.push(pageRecords);
+						hasMorePages = false;
+					}
+
+					currentPage++;
 				}
+
+				// Use the aggregated data
+				const responseData = allResponseData;
 
 				// Add the processed data to return array
 				if (Array.isArray(responseData)) {
