@@ -227,7 +227,7 @@ export class ErplyService implements INodeType {
 
 			// Create base request options for bulk processing
 			const requestOptions: IHttpRequestOptions = {
-				url: `${service}${endpointPath}`.replace(/\/\//g, '/'),
+				url: `${service}${endpointPath}`.replace(/([^:]\/)\/+/g, '$1'),
 				method,
 				headers: {
 					'Content-Type': 'application/json',
@@ -263,7 +263,7 @@ export class ErplyService implements INodeType {
 
 				// Create request options specific to this item
 				const requestOptions: IHttpRequestOptions = {
-					url: `${service}${itemEndpointPath}`.replace(/\/\//g, '/'),
+					url: `${service}${itemEndpointPath}`.replace(/([^:]\/)\/+/g, '$1'),
 					method: itemMethod,
 					headers: {
 						'Content-Type': 'application/json',
